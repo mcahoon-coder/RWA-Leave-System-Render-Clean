@@ -3,11 +3,24 @@
 {% block title %}New Leave Request{% endblock %}
 
 {% block content %}
-<h2>New Leave Request</h2>
+<h2>{{ "Enter and Approve Employee Leave" if admin_entry else "New Leave Request" }}</h2>
+{% if admin_entry %}<p>Record leave already approved for an employee. Submitting immediately approves the request and applies the existing leave rules.</p>{% endif %}
 
 <div class="card" style="padding:1rem;">
-  <form method="post" action="{{ url_for('new_request') }}" id="leave-form"
+  <form method="post" action="{{ url_for('admin_employee_leave' if admin_entry else 'new_request') }}" id="leave-form"
         style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0.9rem;align-items:end;">
+
+    {% if admin_entry %}
+    <div style="grid-column:1/-1;">
+      <label for="employee_id">Employee</label>
+      <select class="input" name="employee_id" id="employee_id" required>
+        <option value="">Select an employee</option>
+        {% for employee in employees %}
+        <option value="{{ employee.id }}" {% if request.form.get('employee_id') == employee.id|string %}selected{% endif %}>{{ employee.staff_name or employee.username }} ({{ employee.username }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
 
     <div>
       <label for="kind">Leave Category</label>
@@ -79,14 +92,19 @@
       </label>
     </div>
 
+    {% if admin_entry %}
+    <div style="grid-column:1/-1;">
+      <label><input type="checkbox" name="no_substitute_needed" value="1"> No Substitute Needed</label>
+    </div>
+    {% endif %}
     <div style="grid-column:1/-1">
       <label for="reason">Reason (optional)</label>
       <textarea class="input" name="reason" id="reason" rows="3" placeholder="Optional note"></textarea>
     </div>
 
     <div style="grid-column:1/-1;display:flex;gap:.5rem;justify-content:flex-end;">
-      <button type="submit" class="btn">Submit Request</button>
-      <a class="btn" href="{{ url_for('my_requests') }}">Cancel</a>
+      <button type="submit" class="btn">{{ "Enter and Approve Leave" if admin_entry else "Submit Request" }}</button>
+      <a class="btn" href="{{ url_for('admin_hub' if admin_entry else 'my_requests') }}">Cancel</a>
     </div>
   </form>
 
@@ -151,6 +169,17 @@
     }
   });
 
+  {% if admin_entry %}
+  document.getElementById('leave-form').addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;
+    const employee = document.getElementById('employee_id');
+    if (!window.confirm('Enter and approve leave for ' + employee.options[employee.selectedIndex].text + '?')) {
+      e.preventDefault();
+      return;
+    }
+    this.querySelector('button[type="submit"]').disabled = true;
+  });
+  {% endif %}
   toggleMode();
 })();
 </script>
