@@ -2420,14 +2420,43 @@ def admin_email_test():
     return redirect(url_for("admin_hub"))
 
 # ---------- New Request ----------
+@app.route("/admin/employee-leave", methods=["GET", "POST"], endpoint="admin_employee_leave")
 @app.route("/request/new", methods=["GET", "POST"])
 @login_required
 def new_request():
+    admin_entry = request.endpoint == "admin_employee_leave"
+    if admin_entry and current_user.role != Role.admin:
+        abort(403)
+
+    employees = []
+    if admin_entry:
+        employees = sorted(
+            User.query.filter(User.is_active.is_(True)).all(),
+            key=lambda u: ((u.staff_name or u.username).casefold(), u.username.casefold()),
+        )
+
+    def show_form():
+        return render_template(
+            "new_request.html",
+            title="Enter and Approve Employee Leave" if admin_entry else "New Request",
+            workday=WORKDAY_HOURS,
+            admin_entry=admin_entry,
+            employees=employees,
+        )
+
     if request.method == "POST":
+        employee = current_user
+        if admin_entry:
+            employee_id = request.form.get("employee_id", type=int)
+            employee = next((u for u in employees if u.id == employee_id), None)
+            if employee is None:
+                flash("Please select an active employee.", "warning")
+                return show_form()
+
         mode = request.form.get("mode", RequestMode.hourly)
         if mode not in (RequestMode.hourly, RequestMode.daily):
             flash("Please choose Full Day(s) or Hourly leave.", "warning")
-            return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+            return show_form()
 
         kind = request.form.get("kind", "annual")
         reason = request.form.get("reason", "")
@@ -2439,12 +2468,16 @@ def new_request():
             ed = datetime.strptime(request.form["end_date"], "%Y-%m-%d").date()
         except Exception:
             flash("Invalid dates.", "warning")
-            return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+            return show_form()
+
+        if admin_entry and (ed < sd or kind not in ("annual", "sick") or len(reason) > 500):
+            flash("Please check the dates, leave category, and reason (500 characters maximum).", "warning")
+            return show_form()
 
         capacity_hours = workdays_between(sd, ed) * WORKDAY_HOURS
         if capacity_hours <= 0:
             flash("No working days in that range.", "warning")
-            return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+            return show_form()
 
         # ---------- compute hours ----------
         hours = 0.0
@@ -2455,22 +2488,26 @@ def new_request():
             # Require times and same-day range
             if not start_time_str or not end_time_str:
                 flash("Please select Start and End times for an hourly request.", "warning")
-                return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+                return show_form()
 
             if sd != ed:
                 flash("Hourly requests must start and end on the same day.", "warning")
-                return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+                return show_form()
 
             st = parse_quarter_time(start_time_str)  # accepts :00/:15/:30/:45
             et = parse_quarter_time(end_time_str)
             if not st or not et:
                 flash("Times must be in 15-minute increments.", "warning")
-                return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+                return show_form()
+
+            if admin_entry and et <= st:
+                flash("End time must be after start time.", "warning")
+                return show_form()
 
             computed = interval_hours(st, et)
             if computed <= 0:
                 flash("End time must be after start time.", "warning")
-                return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+                return show_form()
 
             # Round to nearest quarter hour and store
             hours = round(computed * 4) / 4.0
@@ -2483,12 +2520,12 @@ def new_request():
                     f"Requested {hours:.2f} exceeds capacity {capacity_hours:.2f} for that range.",
                     "warning",
                 )
-                return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+                return show_form()
 
         # Guard: require a positive hours value after all logic above
         if hours <= 0:
             flash("Requested hours must be greater than zero.", "warning")
-            return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+            return show_form()
 
         # Normalize stored time strings to "HH:MM" (or None when not hourly)
         def _norm(t: str | None) -> str | None:
@@ -2498,7 +2535,7 @@ def new_request():
             return t[:5] if len(t) >= 5 else t
 
         req = LeaveRequest(
-            user_id=current_user.id,
+            user_id=employee.id,
             kind=kind,
             mode=mode,
             start_date=sd,
@@ -2508,8 +2545,15 @@ def new_request():
             hours=normalize_hours(hours),
             reason=reason,
             is_school_related=is_school,
+            no_substitute_needed=admin_entry and bool(request.form.get("no_substitute_needed")),
         )
         db.session.add(req)
+        if admin_entry:
+            # Use the same approval transaction, balance reconciliation, ledger and email.
+            db.session.flush()
+            approve(req.id)
+            return redirect(url_for("admin_hub"))
+
         db.session.commit()
 
         # Notify admins
@@ -2530,7 +2574,7 @@ def new_request():
         flash("Request submitted.", "success")
         return redirect(url_for("my_requests"))
 
-    return render_template("new_request.html", title="New Request", workday=WORKDAY_HOURS)
+    return show_form()
 
 # ---------- Requests list (admin sees all, staff sees own) ----------
 @app.get("/requests")
